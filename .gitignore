@@ -1,0 +1,13 @@
+data/
+*.csv
+*.txt
+*.zip
+*.pt
+*.pth
+*.pkl
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.env
+.venv/
+venv/
