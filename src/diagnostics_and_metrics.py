@@ -152,13 +152,16 @@ def extract_morphological_features(names: Sequence[str]) -> np.ndarray:
     """
     features = []
     for name in names:
-        normalized_name = name.lower() if name else "a"
+        normalized_name = name.strip().lower()
+        if not normalized_name:
+            features.append([0, 0, 0.0, 0, 0, 0, 0, -1, -1, -1])
+            continue
         name_length = len(normalized_name)
         vowel_count = sum(character in VOWELS for character in normalized_name)
         last_character = normalized_name[-1]
         features.append(
             [
-                len(name),
+                name_length,
                 vowel_count,
                 vowel_count / name_length,
                 int(last_character in VOWELS),
@@ -404,11 +407,12 @@ def _iter_ngrams(text: str, max_ngram_order: int) -> Iterator[tuple[int, str]]:
 
 
 def build_ngram_vocabulary(
-    texts: Sequence[str], max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER
+    texts: Sequence[str], max_n: int = DEFAULT_MAX_NGRAM_ORDER
 ) -> dict[tuple[int, str], int]:
-    """Строит словарь символьных n-грамм порядков 1..max_ngram_order.
-    Вход: последовательность строк texts, max_ngram_order. Выход: словарь {(порядок, n-грамма): индекс}.
+    """Строит словарь символьных n-грамм порядков 1..max_n.
+    Вход: последовательность строк texts, max_n. Выход: словарь {(порядок, n-грамма): индекс}.
     """
+    max_ngram_order = max_n
     ngram_vocabulary: dict[tuple[int, str], int] = {}
     for text in texts:
         for ngram_key in _iter_ngrams(text, max_ngram_order):
@@ -419,13 +423,14 @@ def build_ngram_vocabulary(
 def vectorize_names_to_ngrams(
     texts: Sequence[str],
     ngram_vocabulary: dict[tuple[int, str], int],
-    max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    max_n: int = DEFAULT_MAX_NGRAM_ORDER,
 ) -> np.ndarray:
     """Преобразует список строк в матрицу частот символьных n-грамм.
-    Вход: texts, ngram_vocabulary, max_ngram_order. Выход: матрица int32 формы (N, |V_ngram|).
+    Вход: texts, ngram_vocabulary, max_n. Выход: матрица int32 формы (N, |V_ngram|).
     """
+    max_ngram_order = max_n
     if max_ngram_order < 1:
-        raise ValueError(f"max_ngram_order must be >= 1, got {max_ngram_order}.")
+        raise ValueError(f"max_n must be >= 1, got {max_ngram_order}.")
     count_matrix = np.zeros((len(texts), len(ngram_vocabulary)), dtype=np.int32)
     for row_index, text in enumerate(texts):
         for ngram_key in _iter_ngrams(text, max_ngram_order):
@@ -437,16 +442,15 @@ def vectorize_names_to_ngrams(
 def compute_corpus_ngram_bleu(
     candidate_texts: Sequence[str],
     reference_texts: Sequence[str],
-    max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    max_n: int = DEFAULT_MAX_NGRAM_ORDER,
     smoothing_epsilon: float = DEFAULT_SMOOTHING_EPSILON,
 ) -> float:
     """Вычисляет корпусный символьный n-gram BLEU со сглаживанием и brevity penalty.
-    Вход: candidate_texts, reference_texts, max_ngram_order, smoothing_epsilon. Выход: BLEU float в [0, 1].
+    Вход: candidate_texts, reference_texts, max_n, smoothing_epsilon. Выход: BLEU float в [0, 1].
     """
+    max_ngram_order = max_n
     if max_ngram_order < 1 or len(candidate_texts) != len(reference_texts):
-        raise ValueError(
-            "Invalid max_ngram_order or mismatched candidate/reference lengths."
-        )
+        raise ValueError("Invalid max_n or mismatched candidate/reference lengths.")
     if not candidate_texts:
         return 0.0
     clipped_counts, total_counts = [0] * max_ngram_order, [0] * max_ngram_order
@@ -485,16 +489,17 @@ def compute_corpus_ngram_bleu(
 def evaluate_model_ngram_bleu(
     model: nn.Module,
     dataset: Sequence[tuple[Tensor, Tensor, Tensor]],
-    target_index_to_token: dict[int, str],
+    target_index_to_char: dict[int, str],
     start_token_index: int,
     end_token_index: int,
     device: torch.device,
-    max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    max_n: int = DEFAULT_MAX_NGRAM_ORDER,
     smoothing_epsilon: float = DEFAULT_SMOOTHING_EPSILON,
 ) -> tuple[float, list[str], list[str]]:
     """Оценивает модель перевода по корпусному символьному n-gram BLEU на датасете.
-    Вход: модель с translate(), dataset, target_index_to_token, SOS/EOS, device. Выход: (bleu, candidates, refs).
+    Вход: модель с translate(), dataset, target_index_to_char, SOS/EOS, device, max_n. Выход: (bleu, cands, refs).
     """
+    target_index_to_token = target_index_to_char
     was_training = model.training
     model.eval()
     candidates, references = [], []
@@ -514,9 +519,6 @@ def evaluate_model_ngram_bleu(
     finally:
         model.train(was_training)
     bleu_score = compute_corpus_ngram_bleu(
-        candidates,
-        references,
-        max_ngram_order=max_ngram_order,
-        smoothing_epsilon=smoothing_epsilon,
+        candidates, references, max_n=max_n, smoothing_epsilon=smoothing_epsilon
     )
     return bleu_score, candidates, references

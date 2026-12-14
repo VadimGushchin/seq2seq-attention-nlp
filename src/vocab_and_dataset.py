@@ -15,7 +15,7 @@ from torch.utils.data import Dataset
 
 SPECIAL_TOKENS = ("<PAD>", "<SOS>", "<EOS>", "<UNK>")
 PAD_TOKEN, SOS_TOKEN, EOS_TOKEN, UNK_TOKEN = SPECIAL_TOKENS
-NON_CONTENT_TOKENS = frozenset((PAD_TOKEN, " ", SOS_TOKEN, EOS_TOKEN))
+NON_CONTENT_TOKENS = frozenset((PAD_TOKEN, SOS_TOKEN, EOS_TOKEN))
 
 GENDER_MAPPING: dict[str, int] = {
     "m": 0,
@@ -46,21 +46,34 @@ def encode_name(
     token_to_index: dict[str, int],
     padded_length: int | None = None,
     padding_token: str = PAD_TOKEN,
+    truncate: bool = False,
 ) -> list[int]:
     """Кодирует строку в индексы со спецтокенами, fallback на <UNK> и опциональным паддингом.
-    Вход: строка name, token_to_index, padded_length, padding_token. Выход: список индексов.
+    Вход: name, token_to_index, padded_length, padding_token, truncate. Выход: список индексов.
     """
     unknown_index = token_to_index[UNK_TOKEN]
+    content_characters = name
+    if padded_length is not None:
+        max_content_length = padded_length - 2
+        if max_content_length < 0:
+            raise ValueError(
+                f"padded_length must be >= 2 to hold SOS/EOS, got {padded_length}."
+            )
+        if len(content_characters) > max_content_length:
+            if not truncate:
+                raise ValueError(
+                    f"Sequence length ({len(content_characters) + 2}) exceeds padded_length ({padded_length})."
+                )
+            content_characters = content_characters[:max_content_length]
     encoded_tokens = [
         token_to_index[SOS_TOKEN],
-        *(token_to_index.get(character, unknown_index) for character in name),
+        *(
+            token_to_index.get(character, unknown_index)
+            for character in content_characters
+        ),
         token_to_index[EOS_TOKEN],
     ]
     if padded_length is not None:
-        if len(encoded_tokens) > padded_length:
-            raise ValueError(
-                f"Sequence length ({len(encoded_tokens)}) exceeds padded_length ({padded_length})."
-            )
         encoded_tokens.extend(
             [token_to_index[padding_token]] * (padded_length - len(encoded_tokens))
         )
@@ -91,7 +104,7 @@ def prepare_gender_names_splits(
     holdout_fraction: float = 0.2,
     test_fraction_of_holdout: float = 0.5,
 ) -> dict[str, Any]:
-    """Загружает Baby Names (name, gender), делит 80/10/10 со стратификацией и строит словарь строго на train.
+    """Загружает Baby Names (name, gender), делит 80/10/10 со стратификацией и строит словарь/длину строго на train.
     Вход: путь dataset_path, random_state, доли разбиения. Выход: словарь со словарями, сплитами и max_sequence_length.
     """
     names_frame = (
@@ -123,22 +136,33 @@ def prepare_gender_names_splits(
         stratify=holdout_targets,
     )
     token_to_index, index_to_token = build_vocabulary(train_names)
-    max_sequence_length = max(len(name) for name in all_names) + 2
-    encode_split = lambda split_names: np.array(
-        [
-            encode_name(name, token_to_index, padded_length=max_sequence_length)
-            for name in split_names
-        ],
-        dtype=np.int64,
-    )
+    max_sequence_length = max(len(name) for name in train_names) + 2
+
+    def _encode_split(split_names: Sequence[str], allow_truncate: bool) -> np.ndarray:
+        """Кодирует сплит имён в 2D-массив индексов фиксированной длины.
+        Вход: split_names, флаг allow_truncate. Выход: np.ndarray int64 формы (N, max_sequence_length).
+        """
+        return np.array(
+            [
+                encode_name(
+                    name,
+                    token_to_index,
+                    padded_length=max_sequence_length,
+                    truncate=allow_truncate,
+                )
+                for name in split_names
+            ],
+            dtype=np.int64,
+        )
+
     return {
         "token_to_index": token_to_index,
         "index_to_token": index_to_token,
         "max_sequence_length": max_sequence_length,
         "splits": {
-            "train": (encode_split(train_names), train_targets, train_names),
-            "valid": (encode_split(valid_names), valid_targets, valid_names),
-            "test": (encode_split(test_names), test_targets, test_names),
+            "train": (_encode_split(train_names, False), train_targets, train_names),
+            "valid": (_encode_split(valid_names, True), valid_targets, valid_names),
+            "test": (_encode_split(test_names, True), test_targets, test_names),
         },
     }
 

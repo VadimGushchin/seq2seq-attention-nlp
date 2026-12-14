@@ -1,6 +1,3 @@
-data/
-*.csv
-*.txt
 *.zip
 *.pt
 *.pth
